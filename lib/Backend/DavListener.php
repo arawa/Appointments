@@ -19,6 +19,7 @@ use OCP\IAppConfig;
 use OCP\IDBConnection;
 use OCP\IUserManager;
 use OCP\L10N\IFactory;
+use OCP\Mail\IAttachment;
 use OCP\Mail\IEMailTemplate;
 use OCP\Mail\IMailer;
 use OCP\Mail\IMessage;
@@ -405,13 +406,13 @@ class DavListener implements IEventListener
                 // TRANSLATORS Subject for email, Ex: {{Organization Name}} appointment reminder
                 $tmpl->setSubject($this->l10N->t("%s appointment reminder", [$org_name]));
 
-                $tmpl->addBodyText(...$this->formatEmailBodyHtml([
-                    !empty($org_phone)
-                        // TRANSLATORS Main part of email (if organization phone number is provided), Ex: This is a reminder from {{Organization Name}} about your upcoming appointment on {{Date And Time}}. If you need to reschedule, please call {{Organization Phone}}.
-                        ? $this->l10N->t('This is a reminder from %1$s about your upcoming appointment on %2$s. If you need to reschedule, please call %3$s.', [$org_name, $date_time, $org_phone])
-                        // TRANSLATORS Main part of email (if organization phone number is missing), Ex: This is a reminder from {{Organization Name}} about your upcoming appointment on {{Date And Time}}. If you need to reschedule, please write to {{Organization Email}}.
-                        : $this->l10N->t('This is a reminder from %1$s about your upcoming appointment on %2$s. If you need to reschedule, please write to %3$s.', [$org_name, $date_time, $org_email])
-                ]));
+                // also used for the guests' reminder
+                $reminderText = !empty($org_phone)
+                    // TRANSLATORS Main part of email (if organization phone number is provided), Ex: This is a reminder from {{Organization Name}} about your upcoming appointment on {{Date And Time}}. If you need to reschedule, please call {{Organization Phone}}.
+                    ? $this->l10N->t('This is a reminder from %1$s about your upcoming appointment on %2$s. If you need to reschedule, please call %3$s.', [$org_name, $date_time, $org_phone])
+                    // TRANSLATORS Main part of email (if organization phone number is missing), Ex: This is a reminder from {{Organization Name}} about your upcoming appointment on {{Date And Time}}. If you need to reschedule, please write to {{Organization Email}}.
+                    : $this->l10N->t('This is a reminder from %1$s about your upcoming appointment on %2$s. If you need to reschedule, please write to %3$s.', [$org_name, $date_time, $org_email]);
+                $tmpl->addBodyText(...$this->formatEmailBodyHtml([$reminderText]));
             }
 
             $cnl_lnk_url = '';
@@ -468,14 +469,12 @@ class DavListener implements IEventListener
             }
 
             $remObj = $settings[BackendUtils::KEY_REMINDERS];
+            $remMoreText = null;
             if (!empty($remObj[BackendUtils::REMINDER_MORE_TEXT])
                 && $remType === BackendUtils::REMINDER_TYPE_APPT) {
                 list($remHtml, $remPlainText) = $this->prepHtmlEmailText($remObj[BackendUtils::REMINDER_MORE_TEXT]);
-                if ($remHtml === null) {
-                    $tmpl->addBodyText(...$this->formatEmailBodyHtml([$remPlainText]));
-                } else {
-                    $tmpl->addBodyText(...$this->formatEmailBodyHtml([$remHtml, $remPlainText]));
-                }
+                $remMoreText = $remHtml === null ? [$remPlainText] : [$remHtml, $remPlainText];
+                $tmpl->addBodyText(...$this->formatEmailBodyHtml($remMoreText));
             }
 
             // everything is ready, send email...
@@ -492,6 +491,19 @@ class DavListener implements IEventListener
 
             try {
                 $mailer->send($msg);
+
+                // guests of a confirmed appointment get their own reminder, without the attendee's action links
+                $guestEmails = $remType === BackendUtils::REMINDER_TYPE_APPT
+                    ? $utils->getGuestEmails($evt, $mailer, true)
+                    : [];
+                if (!empty($guestEmails)) {
+                    $guestTmpl = $this->makeGuestsTemplate(
+                        $tmpl->renderSubject(), $reminderText, $doc, $userId, $settings);
+                    if ($remMoreText !== null) {
+                        $guestTmpl->addBodyText(...$this->formatEmailBodyHtml($remMoreText));
+                    }
+                    $this->sendGuestsEmail($mailer, $guestTmpl, $guestEmails, $userId, $org_email, $org_name);
+                }
 
                 if (!isset($evt->DESCRIPTION)) {
                     $evt->add('DESCRIPTION');
@@ -708,6 +720,9 @@ class DavListener implements IEventListener
             return;
         }
 
+        // guests get a copy only once the appointment has been confirmed (PARTSTAT=ACCEPTED)
+        $ccEmails = $utils->getGuestEmails($evt, $mailer, true);
+
 //        \OC::$server->getLogger()->error('DL Debug: M11');
 
         if ($doc) {
@@ -760,6 +775,9 @@ class DavListener implements IEventListener
 
         $ext_event_type = -1;
 
+        // changes listed in update emails (also sent to the guests)
+        $changes = [];
+
         if ($hint === HintVar::APPT_BOOK) {
             // Just booked, send email to the attendee requesting confirmation...
 
@@ -774,6 +792,10 @@ class DavListener implements IEventListener
                 // TRANSLATORS Main part of email, Ex: The {{Organization Name}} appointment scheduled for {{Date Time}} is awaiting your confirmation.
                 $this->l10N->t('The %1$s appointment scheduled for %2$s is awaiting your confirmation.', [$org_name, $date_time])
             ]));
+
+            $this->addGuestList($tmpl,
+                $this->l10N->t('Once you confirm it, the appointment will also be sent to these guests:'),
+                $utils->getGuestEmails($evt, $mailer, false));
 
             list($btn_url, $btn_tkn) = $this->makeBtnInfo(
                 $userId, $pageId, $embed,
@@ -815,6 +837,10 @@ class DavListener implements IEventListener
                 $this->l10N->t('Your %1$s appointment scheduled for %2$s is now confirmed.', [$org_name, $date_time])
             ]));
 
+            $this->addGuestList($tmpl,
+                $this->l10N->t('The appointment has also been sent to these guests:'),
+                $ccEmails);
+
             // add cancellation link
             list($btn_url, $btn_tkn) = $this->makeBtnInfo(
                 $userId, $pageId, $embed,
@@ -846,15 +872,7 @@ class DavListener implements IEventListener
                 }
             }
 
-            if (!empty($settings[BackendUtils::EML_CNF_TXT])) {
-                $this->addMoreEmailText($tmpl, $settings[BackendUtils::EML_CNF_TXT]);
-            } elseif (isset($evt->LOCATION) && filter_var($evt->LOCATION->getValue(), FILTER_VALIDATE_URL) !== false) {
-                $locationUrl = $evt->LOCATION->getValue();
-                $tmpl->addBodyText(...$this->formatEmailBodyHtml([
-                    $this->l10N->t('Location: ') . '<a href="' . $locationUrl . '">' . $locationUrl . '</a>',
-                    $this->l10N->t('Location: ') . $locationUrl
-                ]));
-            }
+            $this->addConfirmMoreText($tmpl, $settings, $evt);
 
             if ($settings[BackendUtils::EML_MCONF]) {
                 $om_prefix = $organizerL10n->t("Appointment confirmed");
@@ -929,10 +947,10 @@ class DavListener implements IEventListener
             if ($doc) {
 
                 $has_link = !empty($doc->talkToken . $doc->bbbToken);
-                $tmpl->addBodyListItem(...$this->formatEmailListItem(
-                    $this->makeMeetingTypeInfo($settings, $has_link)));
-                $tmpl->addBodyListItem(...$this->formatEmailListItem(
-                    $this->l10N->t("Date/Time: %s", [$date_time])));
+                $this->addChangeItem($tmpl, $changes,
+                    $this->makeMeetingTypeInfo($settings, $has_link));
+                $this->addChangeItem($tmpl, $changes,
+                    $this->l10N->t("Date/Time: %s", [$date_time]));
 
                 $talk_link_txt = $this->addVideoLinkInfo(
                     $userId, $tmpl, $doc, $settings,
@@ -971,8 +989,8 @@ class DavListener implements IEventListener
 
             // Add changes details...
             if ($hash_ch[0] === true) { // DTSTART changed
-                $tmpl->addBodyListItem(...$this->formatEmailListItem(
-                    $this->l10N->t("Date/Time: %s", [$date_time])));
+                $this->addChangeItem($tmpl, $changes,
+                    $this->l10N->t("Date/Time: %s", [$date_time]));
                 // if we have a Talk room we need to update the room's name (and lobby time if implemented)
                 if ($doc) {
                     $videoType = $this->getVideoType($settings);
@@ -995,27 +1013,27 @@ class DavListener implements IEventListener
 
             if ($hash_ch[1] === true) { //STATUS changed
                 if ($evt->STATUS->getValue() === 'CANCELLED') {
-                    $tmpl->addBodyListItem(...$this->formatEmailListItem(
-                        $this->l10N->t('Status: Canceled')));
+                    $this->addChangeItem($tmpl, $changes,
+                        $this->l10N->t('Status: Canceled'));
                     $is_cancelled = true;
                     $ext_event_type = 1;
                 } else {
                     // Non cancelled status is determined by the attendee's PARTSTAT
                     if ($pst === 'NEEDS-ACTION') {
-                        $tmpl->addBodyListItem(...$this->formatEmailListItem(
-                            $this->l10N->t('Status: Pending confirmation')));
+                        $this->addChangeItem($tmpl, $changes,
+                            $this->l10N->t('Status: Pending confirmation'));
                         $ext_event_type = -1; // no extNotify when pending
                     } elseif ($pst === 'ACCEPTED') {
-                        $tmpl->addBodyListItem(...$this->formatEmailListItem(
-                            $this->l10N->t('Status: Confirmed')));
+                        $this->addChangeItem($tmpl, $changes,
+                            $this->l10N->t('Status: Confirmed'));
                         $ext_event_type = 0;
                     }
                 }
             }
 
             if ($hash_ch[2] === true && isset($evt->LOCATION)) { // LOCATION changed
-                $tmpl->addBodyListItem(...$this->formatEmailListItem(
-                    $this->l10N->t("Location: %s", [$evt->LOCATION->getValue()])));
+                $this->addChangeItem($tmpl, $changes,
+                    $this->l10N->t("Location: %s", [$evt->LOCATION->getValue()]));
             }
 
             list($btn_url, $btn_tkn) = $this->makeBtnInfo(
@@ -1078,23 +1096,10 @@ class DavListener implements IEventListener
             // the purposed of this block is to add strings for translation
             // start: translate for before release
 
-            $some_org_name = "Organization Name";
             $number_of_hours = 2;
-            $some_person_name = "John Smith";
-            $some_date_time = "Date and Time";
-            $person_email = "test@example.com";
-
-            // TRANSLATORS Button text
-            $future_use = $this->l10N->t("Add a guest");
 
             // TRANSLATORS Label for an input field
             $future_use = $this->l10N->t("Guest Email");
-
-            // TRANSLATORS Email subject, Ex: {{Organization Name}} Appointment Guest Invitation
-            $future_use = $this->l10N->t("%s Appointment Guest Invitation", [$some_org_name]);
-
-            // TRANSLATORS Email body, Ex: {{John Smith}} has invited you to join an appointment with {{Organization Name}} on {{Date_Time}}. If you have any questions, please email {{John Smith}} directly at {{john.smith@example.com}}.
-            $future_use = $this->l10N->t('%1$s has invited you to join an appointment with %2$s on %3$s. If you have any questions, please email %1$s directly at %4$s', [$some_person_name, $some_org_name, $some_date_time, $person_email]);
 
             // end: translate for before release
             return;
@@ -1110,6 +1115,8 @@ class DavListener implements IEventListener
 
         $msg->setTo(array($to_email));
         $msg->useTemplate($tmpl);
+
+        $icsAttachment = null;
 
         if ($doc) {
             $utz_info = $doc->attendeeTimezone[0];
@@ -1182,6 +1189,9 @@ class DavListener implements IEventListener
                     if (isset($evt->ATTENDEE[$k]->parameters['SCHEDULE-AGENT'])) {
                         unset($evt->ATTENDEE[$k]->parameters['SCHEDULE-AGENT']);
                     }
+                    if (isset($evt->ATTENDEE[$k]->parameters[BackendUtils::X_CC_PARAM])) {
+                        unset($evt->ATTENDEE[$k]->parameters[BackendUtils::X_CC_PARAM]);
+                    }
 
                     $av = $evt->ATTENDEE[$k]->getValue();
                     if (strpos($av, "acct:") === 0) {
@@ -1212,13 +1222,12 @@ class DavListener implements IEventListener
                 $evt->remove($evt->{ApptDocProp::PROP_NAME});
             }
 
-            $msg->attach(
-                $mailer->createAttachment(
-                    $vObject->serialize(),
-                    'appointment.ics',
-                    'text/calendar; method=' . $method
-                )
+            $icsAttachment = $mailer->createAttachment(
+                $vObject->serialize(),
+                'appointment.ics',
+                'text/calendar; method=' . $method
             );
+            $msg->attach($icsAttachment);
         }
 
         try {
@@ -1227,6 +1236,34 @@ class DavListener implements IEventListener
             $this->logger->error("Can not send email to " . $to_email);
             $this->logger->error($e->getMessage());
             return;
+        }
+
+        // guests get their own email, without the attendee's action links (confirm, cancel, type change)
+        // ... only while the appointment is confirmed (or for its cancellation)
+        if (!empty($ccEmails)
+            && ($is_cancelled || $att->parameters['PARTSTAT']->getValue() === 'ACCEPTED')) {
+            if ($is_cancelled) {
+                $guestTmpl = $this->makeGuestsTemplate($tmpl->renderSubject(),
+                    $this->l10N->t('Your %1$s appointment scheduled for %2$s is now canceled.', [$org_name, $date_time]),
+                    null, $userId, $settings);
+            } elseif ($hint === HintVar::APPT_CONFIRM) {
+                $guestTmpl = $this->makeGuestsTemplate(
+                    // TRANSLATORS Email subject, Ex: {{Organization Name}} Appointment Guest Invitation
+                    $this->l10N->t("%s Appointment Guest Invitation", [$org_name]),
+                    // TRANSLATORS Email body, Ex: {{John Smith}} has invited you to join an appointment with {{Organization Name}} on {{Date_Time}}. If you have any questions, please email {{John Smith}} directly at {{john.smith@example.com}}.
+                    $this->l10N->t('%1$s has invited you to join an appointment with %2$s on %3$s. If you have any questions, please email %1$s directly at %4$s', [$to_name, $org_name, $date_time, $to_email]),
+                    $doc, $userId, $settings);
+                $this->addConfirmMoreText($guestTmpl, $settings, $evt);
+            } else {
+                // update (organizer change, meeting type change): same subject and changes as the attendee's
+                $guestTmpl = $this->makeGuestsTemplate($tmpl->renderSubject(),
+                    $this->l10N->t("Your appointment details have changed. Please review information below."),
+                    $doc, $userId, $settings);
+                foreach ($changes as $change) {
+                    $guestTmpl->addBodyListItem(...$this->formatEmailListItem($change));
+                }
+            }
+            $this->sendGuestsEmail($mailer, $guestTmpl, $ccEmails, $userId, $org_email, $org_name, $icsAttachment);
         }
 
         // Email the Organizer
@@ -1553,6 +1590,88 @@ class DavListener implements IEventListener
     private function formatEmailListItem(string $str): array
     {
         return ['<span style="color: #222222">' . $str . '</span>', '', '', strip_tags($str)];
+    }
+
+    /**
+     * @param string[] $emails
+     */
+    private function addGuestList(IEMailTemplate $tmpl, string $intro, array $emails): void
+    {
+        if (empty($emails)) {
+            return;
+        }
+        $tmpl->addBodyText(...$this->formatEmailBodyHtml([$intro]));
+        foreach ($emails as $email) {
+            $item = $this->formatEmailListItem(htmlspecialchars($email, ENT_QUOTES));
+            // plain text part: raw email, not HTML entities
+            $item[3] = $email;
+            $tmpl->addBodyListItem(...$item);
+        }
+    }
+
+    /**
+     * Email template for the guests: same information as the attendee's, but no action links
+     */
+    private function makeGuestsTemplate(string $subject, string $text, ?ApptDocProp $doc, string $userId, array $settings)
+    {
+        $tmpl = $this->getEmailTemplate();
+        $tmpl->setSubject($subject);
+        $tmpl->addHeading(" "); // spacer
+        $tmpl->addBodyText(...$this->formatEmailBodyHtml([$text]));
+        if ($doc !== null && $this->getVideoType($settings) !== self::VIDEO_NONE
+            && !empty($doc->talkToken . $doc->bbbToken)) {
+            // meeting link and password
+            $this->addVideoLinkInfo($userId, $tmpl, $doc, $settings,
+                $this->config->getUserValue($userId, Application::APP_ID, "c" . "nk"));
+        }
+        return $tmpl;
+    }
+
+    /**
+     * @param string[] $guestEmails
+     */
+    private function sendGuestsEmail(IMailer $mailer, $tmpl, array $guestEmails, string $userId, string $org_email, string $org_name, ?IAttachment $icsAttachment = null): void
+    {
+        // no cancellation link
+        $this->finalizeEmailText($tmpl, '');
+
+        $msg = $mailer->createMessage();
+        $this->setFromAddress($msg, $userId, $org_email, $org_name);
+        $msg->setTo($guestEmails);
+        $msg->useTemplate($tmpl);
+        if ($icsAttachment !== null) {
+            $msg->attach($icsAttachment);
+        }
+        try {
+            $mailer->send($msg);
+        } catch (\Exception $e) {
+            $this->logger->error("Can not send email to guests: " . $e->getMessage());
+        }
+    }
+
+    /**
+     * Adds a list item to the attendee's update email and remembers it for the guests' one
+     */
+    private function addChangeItem($tmpl, array &$changes, string $change): void
+    {
+        $tmpl->addBodyListItem(...$this->formatEmailListItem($change));
+        $changes[] = $change;
+    }
+
+    /**
+     * Extra text of the "appointment confirmed" email, or the location when it is a URL
+     */
+    private function addConfirmMoreText($tmpl, array $settings, \Sabre\VObject\Component\VEvent $evt): void
+    {
+        if (!empty($settings[BackendUtils::EML_CNF_TXT])) {
+            $this->addMoreEmailText($tmpl, $settings[BackendUtils::EML_CNF_TXT]);
+        } elseif (isset($evt->LOCATION) && filter_var($evt->LOCATION->getValue(), FILTER_VALIDATE_URL) !== false) {
+            $locationUrl = $evt->LOCATION->getValue();
+            $tmpl->addBodyText(...$this->formatEmailBodyHtml([
+                $this->l10N->t('Location: ') . '<a href="' . $locationUrl . '">' . $locationUrl . '</a>',
+                $this->l10N->t('Location: ') . $locationUrl
+            ]));
+        }
     }
 
 

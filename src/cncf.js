@@ -52,7 +52,10 @@
 					+ !window['__puppeteer_evaluation_script__']
 					+ (navigator.languages && navigator.languages.length > 0)
 					+ isProxied(Function.prototype.toString)
-					+ isProxied(navigator.mediaDevices.getUserMedia)
+					// navigator.mediaDevices only exists in secure contexts (not on http)
+					+ (typeof navigator.mediaDevices?.getUserMedia === 'function'
+						? isProxied(navigator.mediaDevices.getUserMedia)
+						: +!window.isSecureContext)
 
 				if (s < 5) {
 					return t1.slice(s + 5) + t1.slice(0, s + 5);
@@ -76,7 +79,7 @@
 					const formData = new FormData();
 					formData.append('t1', t1);
 
-					fetch(window.location.href, {
+					return fetch(window.location.href, {
 						method: 'POST',
 						body: formData,
 						signal: AbortSignal.timeout(4000)
@@ -90,12 +93,13 @@
 						url.searchParams.set('t3', data);
 						document.cookie = "appt_cncf_t1=" + data.substring(0, 16) + "; path=/; max-age=30";
 						window.location.replace(url.href);
-					}).catch(error => {
-						console.error('fetchPost error:', error)
-						const url = new URL(window.location.href);
-						url.searchParams.set('err', '2');
-						window.location.replace(url.href);
-					});
+					})
+				}).catch(error => {
+					// checkTkn or fetch failed: never leave the spinner running forever
+					console.error('fetchPost error:', error)
+					const url = new URL(window.location.href);
+					url.searchParams.set('err', '2');
+					window.location.replace(url.href);
 				})
 			}
 

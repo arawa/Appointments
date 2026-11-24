@@ -53,6 +53,14 @@ style('appointments', 'form');
         <input name="name" <?php echo $disabled ?>placeholder="<?php p($l->t("Enter full name")); ?>" id="srgdev-ncfp_fname" class="srgdev-ncfp-form-input" type="text">
         <label for="srgdev-ncfp_femail" class="srgdev-ncfp-form-label"><?php p($l->t("Email")); ?></label>
         <input name="email" <?php echo $disabled ?>placeholder="<?php p($l->t("Enter email")); ?>" id="srgdev-ncfp_femail" class="srgdev-ncfp-form-input" type="email">
+        <label for="srgdev-ncfp_guests-input" class="srgdev-ncfp-form-label"><?php p($l->t("Guests (optional)")); ?></label>
+        <div id="srgdev-ncfp_guests"
+             data-tr-add="<?php p($l->t("Add a guest")); ?>"
+             data-tr-remove="<?php p($l->t("Remove")); ?>"
+             data-tr-invalid="<?php p($l->t("Invalid email address")); ?>">
+            <?php // shown right away, replaced by the Vue component once form.js is loaded ?>
+            <input <?php echo $disabled ?>placeholder="<?php p($l->t("Enter guests' email addresses")); ?>" id="srgdev-ncfp_guests-input" class="srgdev-ncfp-guests-placeholder" type="email" autocomplete="email">
+        </div>
         <?php
         if ($_['appt_hide_phone'] === false) {
             echo '<label for="srgdev-ncfp_fphone" class="srgdev-ncfp-form-label">' . htmlspecialchars($l->t("Phone"), ENT_QUOTES, 'UTF-8') . '</label><input name="phone" ' . $disabled . ' placeholder="' . htmlspecialchars($l->t("Enter phone number"), ENT_QUOTES, 'UTF-8') . '" id="srgdev-ncfp_fphone" class="srgdev-ncfp-form-input" type="tel">';

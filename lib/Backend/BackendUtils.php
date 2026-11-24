@@ -31,6 +31,8 @@ class BackendUtils
     // original description
     const X_DSR = "X-APPT-DSR";
     const X_TKN = "X-APPT-TKN";
+    // ATTENDEE parameter marking the guests' email addresses entered on the form
+    const X_CC_PARAM = "X-APPT-CC";
 
     // #################################################################
     //   WARNING: most of constants are used in V2 migration
@@ -309,6 +311,16 @@ class BackendUtils
         $a['CN'] = $info['name'];
         $a['PARTSTAT'] = "NEEDS-ACTION";
 
+        // guests: they receive a copy of the emails sent to the attendee once the appointment is confirmed
+        $ccEmails = $info['_cc_emails'] ?? [];
+        foreach ($ccEmails as $ccEmail) {
+            $ca = $evt->add('ATTENDEE', "mailto:" . $ccEmail);
+            $ca['SCHEDULE-AGENT'] = "CLIENT";
+            $ca['PARTSTAT'] = "NEEDS-ACTION";
+            $ca['ROLE'] = "OPT-PARTICIPANT";
+            $ca[self::X_CC_PARAM] = "1";
+        }
+
         $title = "";
         if (!isset($evt->SUMMARY)) {
             $evt->add('SUMMARY');
@@ -328,7 +340,9 @@ class BackendUtils
             $title
         ));
 
-        $dsr = $info['name'] . "\n" . (empty($info['phone']) ? "" : ($info['phone'] . "\n")) . $info['email'] . $info['_more_data'];
+        $dsr = $info['name'] . "\n" . (empty($info['phone']) ? "" : ($info['phone'] . "\n")) . $info['email']
+            . (empty($ccEmails) ? "" : ("\n" . $this->l10n->t('Guests') . ": " . implode(", ", $ccEmails)))
+            . $info['_more_data'];
 
         if (isset($info["_more_ics_text"])) {
             // custom ICS text from per settings
@@ -483,6 +497,13 @@ class BackendUtils
         }
 
         $a->parameters['PARTSTAT']->setValue('ACCEPTED');
+
+        // guests are only notified once the attendee has confirmed the appointment
+        foreach ($evt->ATTENDEE as $ga) {
+            if (isset($ga->parameters[self::X_CC_PARAM])) {
+                $ga['PARTSTAT'] = 'ACCEPTED';
+            }
+        }
 
         if (!isset($evt->SUMMARY)) {
             $evt->add('SUMMARY');
@@ -881,6 +902,10 @@ class BackendUtils
         for ($i = 0; $i < $c; $i++) {
             $a = $aa[$i];
             $v = $a->getValue();
+            if (isset($a->parameters[self::X_CC_PARAM])) {
+                // additional email address, not the main attendee
+                continue;
+            }
             if (isset($a->parameters['CN']) && isset($a->parameters['PARTSTAT'])) {
                 // Some external clients set SCHEDULE-STATUS to 3.7 because of the "acct" scheme
                 if (isset($a->parameters['SCHEDULE-STATUS'])) {
@@ -896,6 +921,35 @@ class BackendUtils
             }
         }
         return $r !== null ? $r : $ao;
+    }
+
+    /**
+     * Guests' email addresses (entered on the form)
+     *
+     * @param bool $confirmedOnly only the guests of a confirmed appointment (they receive a copy of the attendee emails)
+     * @return string[]
+     */
+    function getGuestEmails(\Sabre\VObject\Component\VEvent $evt, \OCP\Mail\IMailer $mailer, bool $confirmedOnly): array
+    {
+        $r = [];
+        if (!isset($evt->ATTENDEE)) {
+            return $r;
+        }
+        foreach ($evt->ATTENDEE as $a) {
+            if (!isset($a->parameters[self::X_CC_PARAM])) {
+                continue;
+            }
+            if ($confirmedOnly && (!isset($a->parameters['PARTSTAT'])
+                    || $a->parameters['PARTSTAT']->getValue() !== 'ACCEPTED')) {
+                continue;
+            }
+            $v = $a->getValue();
+            $email = trim(substr($v, strpos($v, ":") + 1));
+            if ($mailer->validateMailAddress($email)) {
+                $r[] = $email;
+            }
+        }
+        return $r;
     }
 
     function getApptHashRow(string $uid): array|null

@@ -931,9 +931,7 @@ class PageController extends Controller
             || strlen($post['phone']) < 4
             || preg_match('/[^0-9 .()\-+,\/]/', $post['phone'])
 
-            || !isset($post['email']) || strlen($post['email']) > 128
-            || strlen($post['email']) < 4
-            || $this->emailValidator->isValid($post['email']) === false
+            || !isset($post['email']) || !$this->isAcceptableEmail($post['email'])
 
             || !isset($post['tzi']) || strlen($post['tzi']) > 64
             || preg_match('/^[UFT][^\pC ]*$/u', $post['tzi']) !== 1
@@ -944,14 +942,32 @@ class PageController extends Controller
             return new RedirectResponse($bad_input_url);
         }
 
-        if (!empty($settings[BackendUtils::SEC_EMAIL_BLACKLIST]) && is_array($settings[BackendUtils::SEC_EMAIL_BLACKLIST])) {
-            $_email = $post['email'];
-            foreach ($settings[BackendUtils::SEC_EMAIL_BLACKLIST] as $blocked) {
-                if ($_email === $blocked ||
-                    // domain block
-                    (str_starts_with($blocked, '*@')
-                        && str_ends_with($_email, substr($blocked, 1)))
-                ) {
+        // guests: they receive the appointment once the attendee confirms it
+        // keyed by lowercase email: removes duplicates and the attendee's own email
+        $ccEmails = [];
+        if (isset($post['cc_emails'])) {
+            if (!is_array($post['cc_emails'])) {
+                return new RedirectResponse($bad_input_url);
+            }
+            foreach ($post['cc_emails'] as $ccEmail) {
+                if (!is_string($ccEmail)) {
+                    return new RedirectResponse($bad_input_url);
+                }
+                $ccEmail = trim($ccEmail);
+                if (!$this->isAcceptableEmail($ccEmail)) {
+                    return new RedirectResponse($bad_input_url);
+                }
+                $ccEmails[strtolower($ccEmail)] ??= $ccEmail;
+            }
+            unset($ccEmails[strtolower($post['email'])]);
+        }
+        // never trust the client with internal keys
+        $post['_cc_emails'] = array_values($ccEmails);
+
+        $blacklist = $settings[BackendUtils::SEC_EMAIL_BLACKLIST] ?? null;
+        if (is_array($blacklist)) {
+            foreach ([$post['email'], ...$post['_cc_emails']] as $_email) {
+                if ($this->isEmailBlocked($_email, $blacklist)) {
                     return new RedirectResponse($blocked_error_url);
                 }
             }
@@ -1125,6 +1141,26 @@ class PageController extends Controller
         }
 
         return new RedirectResponse($uri);
+    }
+
+    private function isAcceptableEmail(string $email): bool
+    {
+        return strlen($email) <= 128 && strlen($email) >= 4
+            && $this->emailValidator->isValid($email);
+    }
+
+    private function isEmailBlocked(string $email, array $blacklist): bool
+    {
+        foreach ($blacklist as $blocked) {
+            if ($email === $blocked ||
+                // domain block
+                (str_starts_with($blocked, '*@')
+                    && str_ends_with($email, substr($blocked, 1)))
+            ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function showFormCustomField(array $field, array $post, int $index = 0): bool|string

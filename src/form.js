@@ -1,5 +1,10 @@
+import Vue from 'vue'
+import GuestsInput from './components/public/GuestsInput.vue'
+
 (function () {
 	"use strict"
+	/** @type {import('vue').default|null} */
+	let guestsInput = null
 	window.addEventListener('DOMContentLoaded', formReady)
 	window.addEventListener('pageshow', resetForm);
 
@@ -20,6 +25,7 @@
 
 		const pso = makePso(f.getAttribute("data-pps"))
 		prefillFields(pso)
+		mountGuestsInput()
 		makeDpu(pso)
 		document.getElementById("srgdev-ncfp_sel-dummy").addEventListener("click", selClick)
 		document.getElementById("srgdev-ncfp_sel-dummy").addEventListener("keyup", function (evt) {
@@ -48,6 +54,9 @@
 			let f = document.getElementById("srgdev-ncfp_frm")
 			if (f) {
 				f.reset()
+			}
+			if (guestsInput !== null) {
+				guestsInput.reset()
 			}
 			document.getElementById("srgdev-ncfp_fbtn-spinner").style.display = "none"
 			document.getElementById("srgdev-ncfp_fbtn").disabled = false
@@ -108,6 +117,38 @@
 				}
 			}
 		}
+	}
+
+	/**
+	 * Mounts the guests' email addresses input (Vue)
+	 */
+	function mountGuestsInput() {
+		const mountEl = document.getElementById('srgdev-ncfp_guests')
+		if (mountEl === null) {
+			return
+		}
+		const ds = mountEl.dataset
+		// server-rendered stand-in: keep what the user may have typed before the script was loaded
+		const standIn = document.getElementById('srgdev-ncfp_guests-input')
+		const hadFocus = document.activeElement === standIn
+		const Ctor = Vue.extend(GuestsInput)
+		guestsInput = new Ctor({
+			propsData: {
+				disabled: standIn.disabled,
+				placeholder: standIn.placeholder,
+				initialSearch: standIn.value,
+				trAdd: ds.trAdd,
+				trRemove: ds.trRemove,
+				trInvalid: ds.trInvalid,
+			},
+		}).$mount(mountEl)
+		if (hadFocus) {
+			document.getElementById('srgdev-ncfp_guests-input').focus()
+		}
+		// read when the form is submitted: an address added in the submit handler is not lost
+		document.getElementById('srgdev-ncfp_frm').addEventListener('formdata', (e) => {
+			guestsInput.emails.forEach(email => e.formData.append('cc_emails[]', email))
+		})
 	}
 
 	function gdprCheck() {
@@ -191,6 +232,10 @@
 			el.setCustomValidity(translations['email_required']);
 			el.addEventListener("input", clearFormErr, false)
 			if (lee === 0) el.reportValidity()
+			lee = 1
+		}
+		// guests are optional, but a typed address must be valid
+		if (guestsInput !== null && !guestsInput.addFromSearch(false)) {
 			lee = 1
 		}
 		// Phone field is optional

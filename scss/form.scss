@@ -100,6 +100,29 @@ body {
   max-height: 16em;
 }
 
+// Server-rendered stand-in for the guests NcTextField, shown until form.js mounts the Vue component.
+// Mimics NcInputField (label outside) so the swap is not visible.
+#srgdev-ncfp_guests .srgdev-ncfp-guests-placeholder {
+  display: block;
+  box-sizing: border-box;
+  width: calc(100% - 4px);
+  height: calc(var(--default-clickable-area, 34px) - 4px);
+  min-height: 0;
+  margin: 2px !important;
+  padding: 0 var(--border-radius-large, 10px);
+  border: none;
+  border-radius: var(--border-radius-element, 8px);
+  box-shadow: 0 -1px var(--color-border-maxcontrast),
+  0 0 0 1px color-mix(in srgb, var(--color-border-maxcontrast), 65% transparent);
+  background-color: var(--color-main-background);
+  color: var(--color-main-text);
+  font-size: var(--default-font-size);
+}
+
+#srgdev-ncfp_guests .srgdev-ncfp-guests-placeholder::placeholder {
+  color: var(--color-text-maxcontrast);
+}
+
 $color-placeholder: svariables.$color-text-maxcontrast;
 $color-placeholder-var: var(--color-text-maxcontrast);
 .srgdev-ncfp-form-input::-webkit-input-placeholder,
