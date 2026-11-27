@@ -6,6 +6,7 @@ use OCA\Appointments\AppInfo\Application;
 use OCA\Appointments\Backend\BackendUtils;
 use OCA\Appointments\Backend\BCSabreImpl;
 use OCA\Appointments\Backend\IBackendConnector;
+use OCA\Appointments\Backend\SharedCalendarMembers;
 use OCA\DAV\CalDAV\CalDavBackend;
 use OCP\IConfig;
 use OCP\IDBConnection;
@@ -43,7 +44,8 @@ class FastQueryTest extends TestCase
             self::$config,
             self::$utils,
             self::$db,
-            self::$logger
+            self::$logger,
+            self::$container->get(SharedCalendarMembers::class)
         );
     }
 

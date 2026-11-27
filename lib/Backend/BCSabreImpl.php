@@ -33,13 +33,16 @@ class BCSabreImpl implements IBackendConnector
     private BackendUtils $utils;
     private LoggerInterface $logger;
     private IDBConnection $db;
+    private SharedCalendarMembers $members;
 
-    public function __construct(CalDavBackend   $backend,
-                                IConfig         $config,
-                                BackendUtils    $utils,
-                                IDBConnection   $db,
-                                LoggerInterface $logger)
+    public function __construct(CalDavBackend         $backend,
+                                IConfig               $config,
+                                BackendUtils          $utils,
+                                IDBConnection         $db,
+                                LoggerInterface       $logger,
+                                SharedCalendarMembers $members)
     {
+        $this->members = $members;
         $this->backend = $backend;
         $this->config = $config;
         $this->utils = $utils;
@@ -394,6 +397,10 @@ class BCSabreImpl implements IBackendConnector
 
         $utz = $start->getTimezone();
 
+        // copies of appointments (@see SharedCalendarMembers) are skipped
+        // when their original is in one of the checked calendars
+        $checkedCalIds = array_flip(array_map('strval', $calIds));
+
         $fakeEvtIter = new FakeIterator2($utz);
 
         $iter = $this->fastQuery($calIds,
@@ -411,6 +418,14 @@ class BCSabreImpl implements IBackendConnector
             $evt = $vo->VEVENT;
             /** @noinspection PhpPossiblePolymorphicInvocationInspection */
             if (!$allDayBlock && !$evt->DTSTART->hasTime()) {
+                $vo->destroy();
+                continue;
+            }
+
+            if (isset($evt->{BackendUtils::X_COPY_OF})
+                && isset($checkedCalIds[$evt->{BackendUtils::X_COPY_OF}->getValue()])
+                && isset($evt->UID)
+                && $this->members->originalExists($evt->{BackendUtils::X_COPY_OF}->getValue(), $evt->UID->getValue())) {
                 $vo->destroy();
                 continue;
             }
@@ -1080,6 +1095,9 @@ class BCSabreImpl implements IBackendConnector
                     $err = "Can not set attendee data";
                     $ec = 7;
                 } else {
+                    // owners of selected shared calendars (when enabled)
+                    $newData = $this->members->addMemberAttendees($newData, $userId, $settings);
+
                     if ($this->updateObject($calId, $uri, $newData) === false) {
                         $err = "Can not update object: " . $uri;
                         $ec = 8;

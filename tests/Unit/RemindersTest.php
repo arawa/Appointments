@@ -9,6 +9,7 @@ use OCA\Appointments\Backend\BackendUtils;
 use OCA\Appointments\Backend\BCSabreImpl;
 use OCA\Appointments\Backend\DavListener;
 use OCA\Appointments\Backend\IBackendConnector;
+use OCA\Appointments\Backend\SharedCalendarMembers;
 use OCA\Appointments\Controller\PageController;
 use OCA\Appointments\Controller\StateController;
 use OCA\Appointments\SendDataResponse;
@@ -77,7 +78,8 @@ class RemindersTest extends TestCase
             self::$config,
             self::$utils,
             self::$db,
-            self::$logger
+            self::$logger,
+            self::$container->get(SharedCalendarMembers::class)
         );
     }
 
@@ -141,7 +143,8 @@ class RemindersTest extends TestCase
             self::$l10n,
             self::$l10nFactory,
             self::$logger,
-            self::$utils
+            self::$utils,
+            self::$container->get(SharedCalendarMembers::class)
         );
 
         $davListener->handleReminders(123, self::$db, self::$backendConnector);

@@ -10,6 +10,7 @@ use OCA\Appointments\Backend\BackendManager;
 use OCA\Appointments\Backend\BackendUtils;
 use OCA\Appointments\Backend\BbbIntegration;
 use OCA\Appointments\Backend\IBackendConnector;
+use OCA\Appointments\Backend\SharedCalendarMembers;
 use OCA\Appointments\Backend\TalkIntegration;
 use OCA\Appointments\SendDataResponse;
 use OCP\AppFramework\Controller;
@@ -966,16 +967,21 @@ class StateController extends Controller
     private function getCalList(bool $isTemplateMode)
     {
         $cals = $this->bc->getCalendarsForUser($this->userId, !$isTemplateMode);
+        $members = \OC::$server->get(SharedCalendarMembers::class);
         $out = '';
         $c30 = chr(30);
         $c31 = chr(31);
         foreach ($cals as $c) {
+            // owners that can not be included in appointments (disabled or without email)
+            $ownerNoEmail = $c['ownerId'] !== '' && $members->getEligibleOwner($c['ownerId']) === null ? '1' : '0';
             $out .=
                 $c['displayName'] . $c30 .
                 $c['color'] . $c30 .
                 $c['id'] . $c30 .
                 $c['isReadOnly'] . $c30 .
-                '0' . $c31; // isSubscription;
+                '0' . $c30 . // isSubscription
+                $c['isShared'] . $c30 .
+                $ownerNoEmail . $c31;
         }
         if ($isTemplateMode) {
             // Subscriptions are only for template mode
@@ -986,7 +992,9 @@ class StateController extends Controller
                     '#000000' . $c30 .
                     $s['id'] . $c30 .
                     '1' . $c30 . // isReadOnly
-                    '1' . $c31; // isSubscription
+                    '1' . $c30 . // isSubscription
+                    '0' . $c30 . // isShared
+                    '0' . $c31; // ownerNoEmail
             }
         }
 

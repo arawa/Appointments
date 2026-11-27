@@ -1,7 +1,7 @@
 <script setup>
 import IconCalendarAlert from "vue-material-design-icons/CalendarAlert.vue"
 import LabelAccordion from "../LabelAccordion.vue"
-import {NcButton} from "@nextcloud/vue"
+import {NcButton, NcCheckboxRadioSwitch, NcNoteCard} from "@nextcloud/vue"
 import NcLoadingIcon from "@nextcloud/vue/dist/Components/NcLoadingIcon.js"
 import IconPencil from "vue-material-design-icons/Pencil.vue"
 import {useSettingsStore} from "../../stores/settings"
@@ -68,6 +68,30 @@ const conflictCalsModel = computed({
 		}
 	}
 })
+// the "include shared calendar owners" choice is only shown when
+// at least one selected calendar is shared by another user
+const hasSharedSelected = computed(() => {
+	return conflictCalsModel.value.some(cal => cal.isShared)
+})
+// owners that are disabled or without an email address can not be added as participants
+const calsWithoutOwnerEmail = computed(() => {
+	return conflictCalsModel.value
+		.filter(cal => cal.ownerNoEmail)
+		.map(cal => cal.name)
+		.join(', ')
+})
+const includeOwnersLoading = computed(() => {
+	return settingsStore.loading['tmmIncludeSharedOwners'] === true
+})
+const includeOwnersModel = computed({
+	get() {
+		return settings.tmmIncludeSharedOwners ? '1' : '0'
+	},
+	set(value) {
+		settingsStore.setOne('tmmIncludeSharedOwners', value === '1')
+	}
+})
+
 const conflictCalsLoading = computed(() => {
 	return settingsStore.loading['tmmMoreCals'] === true
 			|| settingsStore.loading['tmmSubscriptions'] === true
@@ -161,10 +185,52 @@ const handleEditTemplate = () => {
 					{{ cal.name }}
 				</label>
 			</div>
+			<fieldset v-if="hasSharedSelected" class="shared-owners">
+				<legend class="shared-owners__legend">
+					{{ t('appointments', 'Owners of the selected shared calendars') }}
+				</legend>
+				<NcCheckboxRadioSwitch
+						type="radio"
+						name="tmmIncludeSharedOwners"
+						value="0"
+						:checked.sync="includeOwnersModel"
+						:disabled="includeOwnersLoading">
+					{{ t('appointments', 'Do not include them in appointments') }}
+				</NcCheckboxRadioSwitch>
+				<NcCheckboxRadioSwitch
+						type="radio"
+						name="tmmIncludeSharedOwners"
+						value="1"
+						:checked.sync="includeOwnersModel"
+						:disabled="includeOwnersLoading"
+						:loading="includeOwnersLoading">
+					{{ t('appointments', 'Include them in booked appointments') }}
+				</NcCheckboxRadioSwitch>
+				<p class="shared-owners__hint">
+					{{ t('appointments', 'Included owners are added as participants, get the appointment in their default calendar, and are notified by email when it is confirmed or canceled.') }}
+				</p>
+				<NcNoteCard
+						v-if="settings.tmmIncludeSharedOwners && calsWithoutOwnerEmail !== ''"
+						type="warning">
+					{{ t('appointments', 'The owners of these calendars are disabled or have no email address and will not be included: {calendars}', {calendars: calsWithoutOwnerEmail}) }}
+				</NcNoteCard>
+			</fieldset>
 		</LabelAccordion>
 	</div>
 </template>
 
 <style scoped>
+.shared-owners {
+	margin-top: .75em;
+	padding-left: .5em;
+}
 
+.shared-owners__legend {
+	font-weight: bold;
+}
+
+.shared-owners__hint {
+	color: var(--color-text-maxcontrast);
+	margin-top: .25em;
+}
 </style>

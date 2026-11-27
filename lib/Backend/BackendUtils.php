@@ -31,6 +31,10 @@ class BackendUtils
     // original description
     const X_DSR = "X-APPT-DSR";
     const X_TKN = "X-APPT-TKN";
+    // set on copies synced into members' calendars (@see SharedCalendarMembers), value is the destination calendar id
+    const X_COPY_OF = "X-APPT-COPY-OF";
+    // ATTENDEE parameter set on appointment members (owners of selected shared calendars), value is the user id
+    const X_MEMBER_PARAM = "X-APPT-MEMBER";
 
     // #################################################################
     //   WARNING: most of constants are used in V2 migration
@@ -112,6 +116,8 @@ class BackendUtils
     public const CLS_TMM_MORE_CALS = 'tmmMoreCals';
     public const CLS_TMM_SUBSCRIPTIONS = 'tmmSubscriptions';
     public const CLS_TMM_SUBSCRIPTIONS_SYNC = 'tmmSubscriptionsSync';
+    // add the owners of the shared calendars selected in CLS_TMM_MORE_CALS to booked appointments
+    public const CLS_TMM_INCLUDE_SHARED_OWNERS = 'tmmIncludeSharedOwners';
     // --
     // this is global prep time (Minimum lead time)
     public const CLS_PREP_TIME = 'prepTime';
@@ -1178,6 +1184,7 @@ class BackendUtils
             self::CLS_TMM_MORE_CALS => [],
             self::CLS_TMM_SUBSCRIPTIONS => [],
             self::CLS_TMM_SUBSCRIPTIONS_SYNC => '0',
+            self::CLS_TMM_INCLUDE_SHARED_OWNERS => false,
 
             self::CLS_PREP_TIME => "0",
             self::CLS_BUFFER_BEFORE => 0,
@@ -2168,6 +2175,15 @@ class BackendUtils
         $a['uri'] = $c['uri'];
         $a['timezone'] = $c['{urn:ietf:params:xml:ns:caldav}calendar-timezone'] ?? '';
         $a['isReadOnly'] = $isReadOnlyCal ? '1' : '0';
+        // calendars shared by other users have an owner-principal that differs from the principaluri
+        $a['isShared'] = (isset($c['{http://owncloud.org/ns}owner-principal'], $c['principaluri'])
+            && $c['principaluri'] !== $c['{http://owncloud.org/ns}owner-principal']) ? '1' : '0';
+        // user id of the owner for calendars shared by other users, '' otherwise
+        $a['ownerId'] = '';
+        if ($a['isShared'] === '1'
+            && str_starts_with($c['{http://owncloud.org/ns}owner-principal'], BackendManager::PRINCIPAL_PREFIX)) {
+            $a['ownerId'] = substr($c['{http://owncloud.org/ns}owner-principal'], strlen(BackendManager::PRINCIPAL_PREFIX));
+        }
         return $a;
     }
 

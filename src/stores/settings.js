@@ -51,6 +51,7 @@ export const useSettingsStore = defineStore('settings', {
 			tmmMoreCals: [],
 			tmmSubscriptions: [],
 			tmmSubscriptionsSync: '0',
+			tmmIncludeSharedOwners: false,
 
 			prepTime: '0',
 			bufferBefore: 0,
@@ -145,7 +146,7 @@ export const useSettingsStore = defineStore('settings', {
 			pageStyle: '',
 			useNcTheme: false,
 		},
-		/** @type {[{id: string, name: string, color: string, isReadOnly: boolean, isSubscription: boolean}]} */
+		/** @type {[{id: string, name: string, color: string, isReadOnly: boolean, isSubscription: boolean, isShared: boolean, ownerNoEmail: boolean}]} */
 		calendars: [],
 		k: false,
 		loading: {},
@@ -186,7 +187,9 @@ export const useSettingsStore = defineStore('settings', {
 									color: cal[1],
 									id: cal[2],
 									isReadOnly: cal[3] === '1',
-									isSubscription: cal[4] === '1'
+									isSubscription: cal[4] === '1',
+									isShared: cal[5] === '1',
+									ownerNoEmail: cal[6] === '1'
 								}
 							})
 						this.k = !!data.k

@@ -8,6 +8,9 @@ use OC\Mail\EMailTemplate;
 use OCA\Appointments\AppInfo\Application;
 use OCA\Appointments\Linkify;
 use OCA\DAV\Events\SubscriptionDeletedEvent;
+use OCP\Calendar\Events\CalendarObjectDeletedEvent;
+use OCP\Calendar\Events\CalendarObjectMovedEvent;
+use OCP\Calendar\Events\CalendarObjectRestoredEvent;
 use OCP\Calendar\Events\CalendarObjectMovedToTrashEvent;
 use OCP\Calendar\Events\CalendarObjectUpdatedEvent;
 use OCP\DB\Exception;
@@ -48,12 +51,16 @@ class DavListener implements IEventListener
 
     private $l10nFactory;
 
-    public function __construct(\OCP\IL10N      $l10N,
-                                IFactory        $l10nFactory,
-                                LoggerInterface $logger,
-                                BackendUtils    $utils)
+    private SharedCalendarMembers $members;
+
+    public function __construct(\OCP\IL10N            $l10N,
+                                IFactory              $l10nFactory,
+                                LoggerInterface       $logger,
+                                BackendUtils          $utils,
+                                SharedCalendarMembers $members)
     {
         $this->l10N = $l10N;
+        $this->members = $members;
         $this->logger = $logger;
         $this->utils = $utils;
 
@@ -69,9 +76,21 @@ class DavListener implements IEventListener
     function handle(Event $event): void
     {
         if ($event instanceof CalendarObjectUpdatedEvent) {
+            // copies must be synced before the handler, it can return early (ex: emails are skipped)
+            $this->members->sync($event->getObjectData(), $event->getCalendarData(), SharedCalendarMembers::SYNC_UPDATE);
             $this->handler($event->getObjectData(), $event->getCalendarData(), false);
         } elseif ($event instanceof CalendarObjectMovedToTrashEvent) {
+            $this->members->sync($event->getObjectData(), $event->getCalendarData(), SharedCalendarMembers::SYNC_TRASH);
             $this->handler($event->getObjectData(), $event->getCalendarData(), true);
+        } elseif ($event instanceof CalendarObjectDeletedEvent) {
+            // permanent delete (trash bin disabled or emptied): only the copies, emails are handled as before
+            $this->members->sync($event->getObjectData(), $event->getCalendarData(), SharedCalendarMembers::SYNC_DELETE);
+        } elseif ($event instanceof CalendarObjectRestoredEvent) {
+            $this->members->sync($event->getObjectData(), $event->getCalendarData(), SharedCalendarMembers::SYNC_RESTORE);
+        } elseif ($event instanceof CalendarObjectMovedEvent) {
+            // the original left its calendar: copies go, then they are re-created if the target is a destination calendar
+            $this->members->sync($event->getObjectData(), $event->getSourceCalendarData(), SharedCalendarMembers::SYNC_DELETE);
+            $this->members->sync($event->getObjectData(), $event->getTargetCalendarData(), SharedCalendarMembers::SYNC_UPDATE);
         } elseif ($event instanceof SubscriptionDeletedEvent) {
             // clean BackendUtils::SYNC_TABLE_NAME
             $this->utils->removeSubscriptionSync($event->getSubscriptionId());
@@ -611,7 +630,6 @@ class DavListener implements IEventListener
             $this->logger->error("ApptDocProp not found");
             return;
         }
-
 //        \OC::$server->getLogger()->error('DL Debug: M5');
 
         if ($utils->loadSettingsForUserAndPage($userId, $pageId) === false) {
@@ -636,6 +654,8 @@ class DavListener implements IEventListener
             // Not this user's calendar
             return;
         }
+        // read before the .ics export strips app params from $evt
+        $memberEmails = $this->members->getMemberEmails($evt, $userId);
 
 //        \OC::$server->getLogger()->error('DL Debug: M6');
 
@@ -1179,6 +1199,9 @@ class DavListener implements IEventListener
                     ) {
                         unset($evt->ATTENDEE[$k]->parameters['SCHEDULE-STATUS']);
                     }
+                    if (isset($evt->ATTENDEE[$k]->parameters[BackendUtils::X_MEMBER_PARAM])) {
+                        unset($evt->ATTENDEE[$k]->parameters[BackendUtils::X_MEMBER_PARAM]);
+                    }
                     if (isset($evt->ATTENDEE[$k]->parameters['SCHEDULE-AGENT'])) {
                         unset($evt->ATTENDEE[$k]->parameters['SCHEDULE-AGENT']);
                     }
@@ -1227,6 +1250,12 @@ class DavListener implements IEventListener
             $this->logger->error("Can not send email to " . $to_email);
             $this->logger->error($e->getMessage());
             return;
+        }
+        // members are informed when the appointment is confirmed, or canceled after confirmation
+        if ($hint === HintVar::APPT_CONFIRM) {
+            $this->notifyMembers($memberEmails, false, $evt, $to_name, $userId, $utz, $organizerL10n);
+        } elseif ($is_cancelled && substr($hash, 15, 8) === hash('crc32', 'CONFIRMED', false)) {
+            $this->notifyMembers($memberEmails, true, $evt, $to_name, $userId, $utz, $organizerL10n);
         }
 
         // Email the Organizer
@@ -1499,6 +1528,39 @@ class DavListener implements IEventListener
     {
         return $this->mailer->createEMailTemplate(
             'ID_' . time() . rand(10000, 99999));
+    }
+
+    /**
+     * Short informational email to the appointment members (@see SharedCalendarMembers)
+     */
+    private function notifyMembers(array $emails, bool $canceled, \Sabre\VObject\Component\VEvent $evt, string $attendeeName, string $userId, \DateTimeZone $utz, \OCP\IL10N $l10n): void
+    {
+        if (count($emails) === 0) {
+            return;
+        }
+        $when = $this->utils->getDateTimeString($evt->DTSTART->getDateTime(), 'T' . $utz->getName(), 0, $l10n);
+        list($org_email, $org_name) = $this->getOrgInfo();
+
+        $tmpl = $this->getEmailTemplate();
+        if ($canceled) {
+            $tmpl->setSubject($l10n->t('Appointment canceled: %1$s, %2$s', [$attendeeName, $when]));
+            $text = $l10n->t('The appointment with %1$s on %2$s has been canceled.', [$attendeeName, $when]);
+        } else {
+            $tmpl->setSubject($l10n->t('Appointment planned: %1$s, %2$s', [$attendeeName, $when]));
+            $text = $l10n->t('An appointment with %1$s is planned on %2$s. It has been added to your calendar.', [$attendeeName, $when]);
+        }
+        $tmpl->addBodyText(...$this->formatEmailBodyHtml([$text]));
+        $tmpl->addFooter($l10n->t("Booked via %s Appointments", [(new \OCP\Defaults())->getEntity()]));
+
+        $msg = $this->mailer->createMessage();
+        $this->setFromAddress($msg, $userId, $org_email, $org_name);
+        $msg->setTo($emails);
+        $msg->useTemplate($tmpl);
+        try {
+            $this->mailer->send($msg);
+        } catch (\Exception $e) {
+            $this->logger->error('Can not send email to appointment members: ' . $e->getMessage());
+        }
     }
 
     private function getOrgInfo()

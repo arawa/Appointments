@@ -11,6 +11,9 @@ use OCP\AppFramework\Bootstrap\IBootContext;
 use OCP\AppFramework\Bootstrap\IBootstrap;
 use OCP\AppFramework\Bootstrap\IRegistrationContext;
 use OCP\AppFramework\Http\Events\BeforeTemplateRenderedEvent;
+use OCP\Calendar\Events\CalendarObjectDeletedEvent;
+use OCP\Calendar\Events\CalendarObjectMovedEvent;
+use OCP\Calendar\Events\CalendarObjectRestoredEvent;
 use OCP\Calendar\Events\CalendarObjectMovedToTrashEvent;
 use OCP\Calendar\Events\CalendarObjectUpdatedEvent;
 
@@ -28,6 +31,10 @@ class Application extends App implements IBootstrap
     {
         $context->registerEventListener(CalendarObjectUpdatedEvent::class, DavListener::class);
         $context->registerEventListener(CalendarObjectMovedToTrashEvent::class, DavListener::class);
+        // only used to sync members' copies @see SharedCalendarMembers
+        $context->registerEventListener(CalendarObjectDeletedEvent::class, DavListener::class);
+        $context->registerEventListener(CalendarObjectRestoredEvent::class, DavListener::class);
+        $context->registerEventListener(CalendarObjectMovedEvent::class, DavListener::class);
         $context->registerEventListener(SubscriptionDeletedEvent::class, DavListener::class);
 
         $context->registerService('ApptRemoveScriptsMiddleware', function ($c) {
